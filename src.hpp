@@ -22,9 +22,8 @@ public:
     static constexpr double SAFETY_MARGIN = 1.02;  // 2% safety margin for collisions
 
     // Constructor - match the framework's expected signature
-    Controller(const Vec& _pos_tar, const Vec& _v_max, double _r, int _id, Monitor* _monitor)
-        : pos_tar(_pos_tar), v_max(_v_max.x), r(_r), id(_id), monitor(_monitor) {
-        // Note: v_max is passed as Vec but we use only x component (seems to be framework's design)
+    Controller(const Vec& _pos_tar, double _v_max, double _r, int _id, Monitor* _monitor)
+        : pos_tar(_pos_tar), v_max(_v_max), r(_r), id(_id), monitor(_monitor) {
     }
 
     // Setter methods expected by framework
