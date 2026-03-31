@@ -18,8 +18,8 @@ public:
 
     // Time interval constant
     static constexpr double TIME_INTERVAL = 0.1;
-    static constexpr double EPSILON = 1e-6;
-    static constexpr double SAFETY_MARGIN = 1.02;  // 2% safety margin for collisions
+    static constexpr double EPSILON = 1e-9;
+    static constexpr double SAFETY_FACTOR = 1.05;  // 5% safety margin
 
     // Constructor - match the framework's expected signature
     Controller(const Vec& _pos_tar, double _v_max, double _r, int _id, Monitor* _monitor)
@@ -35,31 +35,98 @@ public:
         pos_cur = p;
     }
 
-    // This is the function to implement
+    // Main function to implement
     Vec get_v_next() {
-        // Get basic info
         int n_robots = monitor->get_robot_number();
         Vec to_target = pos_tar - pos_cur;
         double dist_to_target = to_target.norm();
 
-        // If already at target (within radius), stop
-        if (dist_to_target < EPSILON) {
+        // If at target, stop
+        if (dist_to_target < r * 0.5) {
             return Vec(0, 0);
         }
 
-        // Desired velocity: go straight to target at max speed
+        // Desired velocity towards target
         Vec v_desired = to_target.normalize() * v_max;
 
-        // If we can reach target in this step, slow down to arrive exactly
-        double time_to_target = dist_to_target / v_max;
-        if (time_to_target < TIME_INTERVAL) {
-            v_desired = to_target / TIME_INTERVAL;
+        // If close to target, slow down
+        if (dist_to_target < v_max * TIME_INTERVAL * 2.0) {
+            double speed = dist_to_target / TIME_INTERVAL * 0.8;
+            v_desired = to_target.normalize() * std::min(speed, v_max);
         }
 
-        // Check for potential collisions with other robots
-        Vec v_adjusted = v_desired;
-        bool collision_risk = false;
+        // Find best velocity avoiding collisions
+        Vec best_v = find_safe_velocity(v_desired, n_robots);
 
+        return best_v;
+    }
+
+private:
+    // Find a safe velocity that avoids collisions
+    Vec find_safe_velocity(const Vec& v_desired, int n_robots) {
+        // First check if desired velocity is safe
+        if (is_velocity_safe(v_desired, n_robots)) {
+            return v_desired;
+        }
+
+        // Try sampling velocities in a cone around desired direction
+        Vec target_dir = v_desired.normalize();
+        double desired_speed = std::min(v_desired.norm(), v_max);
+
+        // Try different speeds and angles
+        const int angle_samples = 12;
+        const int speed_samples = 5;
+
+        Vec best_v = Vec(0, 0);
+        double best_score = -1e9;
+
+        for (int speed_idx = speed_samples; speed_idx >= 1; speed_idx--) {
+            double speed = desired_speed * speed_idx / speed_samples;
+
+            for (int angle_idx = 0; angle_idx < angle_samples; angle_idx++) {
+                double angle = (angle_idx * 2.0 * M_PI) / angle_samples;
+                Vec test_v = target_dir.rotate(angle) * speed;
+
+                if (test_v.norm() > v_max) continue;
+
+                if (is_velocity_safe(test_v, n_robots)) {
+                    // Score based on alignment with desired velocity and speed
+                    double score = test_v.dot(v_desired) + test_v.norm() * 0.1;
+
+                    if (score > best_score) {
+                        best_score = score;
+                        best_v = test_v;
+                    }
+                }
+            }
+
+            // If found safe velocity at this speed, use it
+            if (best_score > -1e8) break;
+        }
+
+        // If no safe velocity found, try to stop or slow down
+        if (best_score < -1e8) {
+            // Try zero velocity
+            if (is_velocity_safe(Vec(0, 0), n_robots)) {
+                return Vec(0, 0);
+            }
+
+            // Try small random perturbation
+            Vec perturb = v_desired.normalize() * (v_max * 0.2);
+            Vec perturb_rot = perturb.rotate(M_PI / 3.0);
+            if (is_velocity_safe(perturb_rot, n_robots)) {
+                return perturb_rot;
+            }
+
+            // Last resort: return small velocity
+            return v_desired * 0.1;
+        }
+
+        return best_v;
+    }
+
+    // Check if a velocity is safe (no collisions)
+    bool is_velocity_safe(const Vec& v, int n_robots) {
         for (int other_id = 0; other_id < n_robots; other_id++) {
             if (other_id == id) continue;
 
@@ -67,131 +134,61 @@ public:
             Vec other_v = monitor->get_v_cur(other_id);
             double other_r = monitor->get_r(other_id);
 
-            // Predict collision during next time interval
-            if (will_collide(pos_cur, v_adjusted, r,
-                           other_pos, other_v, other_r,
-                           TIME_INTERVAL)) {
-                collision_risk = true;
-
-                // Try collision avoidance strategy
-                Vec avoidance = avoid_collision(pos_cur, v_adjusted, r,
-                                              other_pos, other_v, other_r,
-                                              to_target);
-
-                // Check if avoidance velocity is safe with all robots
-                bool avoidance_safe = true;
-                for (int check_id = 0; check_id < n_robots; check_id++) {
-                    if (check_id == id) continue;
-
-                    Vec check_pos = monitor->get_pos_cur(check_id);
-                    Vec check_v = monitor->get_v_cur(check_id);
-                    double check_r = monitor->get_r(check_id);
-
-                    if (will_collide(pos_cur, avoidance, r,
-                                   check_pos, check_v, check_r,
-                                   TIME_INTERVAL)) {
-                        avoidance_safe = false;
-                        break;
-                    }
-                }
-
-                if (avoidance_safe && avoidance.norm() <= v_max) {
-                    v_adjusted = avoidance;
-                } else {
-                    // If avoidance doesn't work, try stopping or slowing down
-                    // Lower priority robots (higher ID) should yield
-                    if (id > other_id) {
-                        // Yield: reduce speed significantly
-                        v_adjusted = v_adjusted * 0.5;
-                    } else {
-                        // Try slowing down
-                        v_adjusted = v_adjusted * 0.8;
-                    }
-                }
+            if (will_collide(pos_cur, v, r, other_pos, other_v, other_r)) {
+                return false;
             }
         }
-
-        // Ensure velocity doesn't exceed max
-        if (v_adjusted.norm() > v_max) {
-            v_adjusted = v_adjusted.normalize() * v_max;
-        }
-
-        return v_adjusted;
+        return true;
     }
 
-private:
-    // Check if two robots will collide during time interval dt
-    bool will_collide(const Vec& pos1, const Vec& v1, double r1,
-                     const Vec& pos2, const Vec& v2, double r2,
-                     double dt) {
-        // Relative position and velocity
-        Vec rel_pos = pos2 - pos1;
+    // Check collision between two moving circles
+    bool will_collide(const Vec& p1, const Vec& v1, double r1,
+                     const Vec& p2, const Vec& v2, double r2) {
+        Vec rel_pos = p2 - p1;
         Vec rel_v = v2 - v1;
 
-        double min_dist = r1 + r2;
-        min_dist *= SAFETY_MARGIN;  // Add safety margin
+        double min_dist = (r1 + r2) * SAFETY_FACTOR;
+        double curr_dist = rel_pos.norm();
 
-        // Check initial distance
-        double initial_dist = rel_pos.norm();
-        if (initial_dist < min_dist) {
+        // Already colliding
+        if (curr_dist < min_dist) {
             return true;
         }
 
-        // Check collision during motion
-        // Position at time t: pos(t) = pos + v * t
-        // Distance^2 at time t: d^2(t) = |rel_pos + rel_v * t|^2
-        // d^2(t) = a*t^2 + b*t + c
-        double rel_v_norm = rel_v.norm();
-        double a = rel_v_norm * rel_v_norm;
-        double b = 2.0 * rel_pos.dot(rel_v);
-        double c = initial_dist * initial_dist;
+        // Check if they get closer
+        if (rel_v.dot(rel_pos) >= 0) {
+            // Moving apart or parallel, safe
+            return false;
+        }
 
-        // If relative velocity is nearly zero, just check current distance
+        // Find closest approach during TIME_INTERVAL
+        // d(t) = |rel_pos + rel_v * t|
+        // minimize d^2(t) = (rel_pos + rel_v*t)^2
+
+        double a = rel_v.dot(rel_v);
         if (a < EPSILON) {
-            return c < min_dist * min_dist;
+            // No relative velocity
+            return curr_dist < min_dist;
         }
 
-        // Find minimum distance during [0, dt]
-        double t_min = -b / (2.0 * a);
-        t_min = std::max(0.0, std::min(dt, t_min));
+        double b = 2.0 * rel_pos.dot(rel_v);
+        double c = rel_pos.dot(rel_pos);
 
-        // Check distance at critical points
-        double d2_0 = c;
-        double d2_dt = a * dt * dt + b * dt + c;
-        double d2_min = a * t_min * t_min + b * t_min + c;
+        // Time of closest approach
+        double t_closest = -b / (2.0 * a);
+        t_closest = std::max(0.0, std::min(TIME_INTERVAL, t_closest));
 
-        double min_d2 = std::min({d2_0, d2_dt, d2_min});
+        // Distance at closest approach
+        Vec pos_at_t = rel_pos + rel_v * t_closest;
+        double dist_at_t = pos_at_t.norm();
 
-        return min_d2 < min_dist * min_dist;
-    }
+        // Also check at end of interval
+        Vec pos_at_end = rel_pos + rel_v * TIME_INTERVAL;
+        double dist_at_end = pos_at_end.norm();
 
-    // Compute avoidance velocity
-    Vec avoid_collision(const Vec& my_pos, const Vec& my_v, double my_r,
-                       const Vec& other_pos, const Vec& other_v, double other_r,
-                       const Vec& to_target) {
-        Vec rel_pos = other_pos - my_pos;
-        Vec rel_v = other_v - my_v;
+        double min_distance = std::min(dist_at_t, dist_at_end);
 
-        // Try perpendicular avoidance
-        Vec perpendicular = Vec(-rel_pos.y, rel_pos.x).normalize();
-
-        // Choose direction that's more aligned with target
-        Vec avoid1 = perpendicular * v_max;
-        Vec avoid2 = perpendicular * (-v_max);
-
-        double dot1 = avoid1.dot(to_target);
-        double dot2 = avoid2.dot(to_target);
-
-        Vec avoidance = (dot1 > dot2) ? avoid1 : avoid2;
-
-        // Mix with target direction
-        Vec mixed = (to_target.normalize() * v_max + avoidance) * 0.5;
-
-        if (mixed.norm() > v_max) {
-            mixed = mixed.normalize() * v_max;
-        }
-
-        return mixed;
+        return min_distance < min_dist;
     }
 };
 
