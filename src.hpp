@@ -6,53 +6,6 @@
 #include <algorithm>
 #include <limits>
 
-// Assuming Vec class structure based on problem description
-class Vec {
-public:
-    double x, y;
-
-    Vec() : x(0), y(0) {}
-    Vec(double x_, double y_) : x(x_), y(y_) {}
-
-    Vec operator+(const Vec& v) const { return Vec(x + v.x, y + v.y); }
-    Vec operator-(const Vec& v) const { return Vec(x - v.x, y - v.y); }
-    Vec operator*(double k) const { return Vec(x * k, y * k); }
-    Vec operator/(double k) const { return Vec(x / k, y / k); }
-
-    double dot(const Vec& v) const { return x * v.x + y * v.y; }
-    double cross(const Vec& v) const { return x * v.y - y * v.x; }
-    double norm() const { return std::sqrt(x * x + y * y); }
-    double norm2() const { return x * x + y * y; }
-
-    Vec normalize() const {
-        double n = norm();
-        if (n < 1e-9) return Vec(0, 0);
-        return *this / n;
-    }
-
-    Vec rotate(double angle) const {
-        double c = std::cos(angle);
-        double s = std::sin(angle);
-        return Vec(x * c - y * s, x * s + y * c);
-    }
-};
-
-// Assuming Monitor class interface based on problem description
-class Monitor {
-public:
-    bool get_speeding(int id) const;
-    std::vector<int> get_collision(int id) const;
-    bool get_warning() const;
-    Vec get_pos_cur(int id) const;
-    Vec get_v_cur(int id) const;
-    double get_r(int id) const;
-    bool get_done() const;
-    int get_robot_number() const;
-    int get_test_id() const;
-    void write_share_info(long long info);
-    long long use_share_info() const;
-};
-
 class Controller {
 public:
     Vec pos_cur;   // Current position
@@ -67,6 +20,21 @@ public:
     static constexpr double TIME_INTERVAL = 0.1;
     static constexpr double EPSILON = 1e-6;
     static constexpr double SAFETY_MARGIN = 1.02;  // 2% safety margin for collisions
+
+    // Constructor - match the framework's expected signature
+    Controller(const Vec& _pos_tar, const Vec& _v_max, double _r, int _id, Monitor* _monitor)
+        : pos_tar(_pos_tar), v_max(_v_max.x), r(_r), id(_id), monitor(_monitor) {
+        // Note: v_max is passed as Vec but we use only x component (seems to be framework's design)
+    }
+
+    // Setter methods expected by framework
+    void set_v_cur(const Vec& v) {
+        v_cur = v;
+    }
+
+    void set_pos_cur(const Vec& p) {
+        pos_cur = p;
+    }
 
     // This is the function to implement
     Vec get_v_next() {
@@ -165,7 +133,8 @@ private:
         min_dist *= SAFETY_MARGIN;  // Add safety margin
 
         // Check initial distance
-        if (rel_pos.norm() < min_dist) {
+        double initial_dist = rel_pos.norm();
+        if (initial_dist < min_dist) {
             return true;
         }
 
@@ -173,9 +142,10 @@ private:
         // Position at time t: pos(t) = pos + v * t
         // Distance^2 at time t: d^2(t) = |rel_pos + rel_v * t|^2
         // d^2(t) = a*t^2 + b*t + c
-        double a = rel_v.norm2();
+        double rel_v_norm = rel_v.norm();
+        double a = rel_v_norm * rel_v_norm;
         double b = 2.0 * rel_pos.dot(rel_v);
-        double c = rel_pos.norm2();
+        double c = initial_dist * initial_dist;
 
         // If relative velocity is nearly zero, just check current distance
         if (a < EPSILON) {
